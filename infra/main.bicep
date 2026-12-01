@@ -3,8 +3,11 @@
 
 targetScope = 'resourceGroup'
 
-@description('Region approved for both Free Search and the regional embedding deployment.')
+@description('Region approved for the regional embedding deployment.')
 param location string = resourceGroup().location
+
+@description('Region approved for Free Search; defaults to the embedding region.')
+param searchLocation string = location
 
 @minLength(2)
 @maxLength(60)
@@ -27,7 +30,7 @@ param embeddingCapacity int
 
 resource search 'Microsoft.Search/searchServices@2025-05-01' = {
   name: searchServiceName
-  location: location
+  location: searchLocation
   sku: {
     name: 'free'
   }
@@ -41,6 +44,9 @@ resource openAI 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
   name: openAIAccountName
   location: location
   kind: 'OpenAI'
+  identity: {
+    type: 'SystemAssigned'
+  }
   sku: {
     name: 'S0'
   }

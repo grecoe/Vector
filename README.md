@@ -5,12 +5,13 @@
 
 A small .NET 10 Windows Forms app for learning Azure AI Search as a vector
 database. Add a title and short text, browse stored documents, and find the five
-closest matches to a query. Azure OpenAI generates embeddings; Azure AI Search
+closest matches to a query. Import folders of Markdown or plain text, including
+subfolders. Azure OpenAI generates embeddings; Azure AI Search
 stores the text and vectors. This is a standalone desktop app, not a web service.
 
 **Cost boundary:** Search is Free-only. Azure OpenAI embeddings are metered.
 Building or starting the app does not deploy resources or call Azure. Initialize
-index, Add document, Refresh, and Find similar make explicit network calls.
+index, Add document, Import folder, Refresh, and Find similar make explicit network calls.
 Obtain approval before deployment or billable calls in a shared subscription.
 
 ## Prerequisites
@@ -137,6 +138,50 @@ operations rather than blindly deleting a resource group or assuming rollback.
 4. **Similarity search** embeds your query with the same model and returns up to
    five nearest matches using HNSW/cosine. The displayed search score is a ranking
    value, not a confidence percentage or a raw cosine-distance readout.
+5. **Import folder** lets you choose a directory and preview its files locally,
+   recursively including subfolders. Only `.txt` and `.md` extensions are accepted
+   (case-insensitive). Text must be valid UTF-8 (optional BOM), or BOM-marked
+   UTF-16/UTF-32. Invalid encoding and binary/control characters other than tabs
+   and line breaks are rejected, even with an accepted extension. Extension and
+   text validation are not a general-purpose file-format or malware scanner.
+   Links/junctions, unsupported files and blank files are reported as skipped.
+   Unreadable files are reported; an unreadable directory aborts the preview.
+   The preview holds a snapshot in memory, capped at 32 MiB of candidate file
+   bytes; choose a smaller folder if this limit is exceeded. No partial preview
+   from that scan is offered for upload.
+
+   Large files are split without breaking Unicode characters, accounting for the
+   relative-path/part-number title in each 4,000-byte embedding input. Blank-only
+   chunks are omitted. Chunk titles identify their source file and part; no index
+   schema change is needed. This is byte-bounded chunking, not semantic chunking.
+   Review the accepted-file/chunk counts and skipped reasons, then **Import / retry
+   folder** and confirm the metered calls. Only send data you are permitted to place
+   in the configured services. Files modified after preview are not reread.
+
+   **Concurrent chunks** selects 1-10 chunks in flight, default 4. Each slot
+   covers preparation, embedding and upload (including SDK retry waits); no
+   dedicated thread is blocked waiting for network I/O. Progress counts confirmed
+   chunks, which can finish out of order. Change concurrency between runs: Cancel,
+   wait for outstanding workers to settle, adjust it, then **Resume import**.
+   A failed worker stops further scheduling, cancels remaining workers and waits
+   for them before exposing resume. Confirmed chunks are skipped, and each pending
+   prepared document retains its own ID/vector for retry. Even if no chunk is
+   confirmed yet, **Import / retry folder** retries those pending documents.
+   Closing the app, changing credentials,
+   reloading settings or replacing the preview discards in-memory progress. A new
+   import generates new IDs and can duplicate previous uploads. No durable import
+   history, deduplication, deletion, or rollback is provided.
+
+   Concurrency is not a throughput quota. Azure OpenAI enforces the deployment's
+   tokens/minute and requests/minute, including shorter request-rate windows.
+   The existing SDK retry policies provide bounded transient retries; the importer
+   adds no extra retry loop. On sustained 429/503 failures, reduce concurrency
+   before resuming and review the deployment's quota allocation. Increasing
+   allocation requires separate approval; the app never changes it. More concurrent
+   calls can increase the rate of metered usage, not the deployment's quota.
+   Free Search uses shared throughput and has a 50 MB storage limit, so its indexing
+   throttling and storage limits also apply. See [Azure OpenAI rate limits](https://learn.microsoft.com/azure/foundry/openai/how-to/quota#understanding-rate-limits)
+   and [Search limits](https://learn.microsoft.com/azure/search/search-limits-quotas-capacity).
 
 Upload confirmation and search visibility are different: newly uploaded documents
 can take time to appear. Every indexing result is checked, including HTTP 207
@@ -184,7 +229,8 @@ that every service operation is authorized; authenticate interactively when need
 ## Verification boundaries and next refinements
 
 Tests use in-memory HTTP handlers and synthetic documents, not Azure. They cover
-input bounds, safe errors, schema verification/create races, indexing results and
+input bounds, recursive text-only import validation, Unicode chunking, import
+cancellation/resume, safe errors, schema verification/create races, indexing results and
 same-document retries, top/skip paging/service continuations, and vector-query
 mapping. Release build and Bicep compilation are offline checks, not proof of a
 successful Azure deployment.
@@ -194,7 +240,7 @@ refresh Browse, insert enough samples to exercise multiple pages if desired, run
 similarity query, and confirm safe authentication/403 behavior. Embedding calls in
 that smoke test are metered. No Azure resource or index is deleted automatically.
 
-Deferred: file import/chunking, edit/delete, chat/RAG, semantic ranking, hybrid
+Deferred: semantic chunking, persistent import history/deduplication, edit/delete, chat/RAG, semantic ranking, hybrid
 tuning, production hosting, private endpoints, CI, installers, and durable retries.
 
 ## Official references

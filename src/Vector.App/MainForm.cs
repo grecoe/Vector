@@ -15,6 +15,17 @@ public sealed class MainForm : Form
     private readonly Button previous = new() { Text = "&Previous", AutoSize = true };
     private readonly Button next = new() { Text = "&Next", AutoSize = true };
     private readonly Button find = new() { Text = "&Find similar", AutoSize = true };
+    private readonly Button chooseFolder = new() { Text = "&Choose folder / preview", AutoSize = true };
+    private readonly Button importFolder = new() { Text = "&Import folder", AutoSize = true };
+    private readonly NumericUpDown importConcurrency = new()
+    {
+        Minimum = 1,
+        Maximum = FolderImportSession.MaximumConcurrency,
+        Value = FolderImportSession.DefaultConcurrency,
+        Width = 60,
+        AccessibleName = "Concurrent import chunks"
+    };
+    private readonly TextBox importPreview = TextArea("Folder import preview", true);
     private readonly TextBox title = new() { Dock = DockStyle.Fill, AccessibleName = "Document title", MaxLength = 0 };
     private readonly TextBox content = TextArea("Document text");
     private readonly TextBox query = new() { Dock = DockStyle.Fill, AccessibleName = "Similarity query", MaxLength = 0 };
@@ -28,6 +39,7 @@ public sealed class MainForm : Form
     private VectorOptions? options;
     private VectorWorkspace? workspace;
     private PreparedDocument? pending;
+    private FolderImportSession? folderImport;
     private CancellationTokenSource? operation;
     private bool ready;
     private bool settingCredential;
@@ -59,6 +71,7 @@ public sealed class MainForm : Form
         });
         var tabs = new TabControl { Dock = DockStyle.Fill };
         tabs.TabPages.Add(AddPage());
+        tabs.TabPages.Add(ImportPage());
         tabs.TabPages.Add(BrowsePage());
         tabs.TabPages.Add(SearchPage());
         root.Controls.Add(tabs);
@@ -103,6 +116,8 @@ public sealed class MainForm : Form
             matches.DataSource = rows.ToList();
             return rows.Count == 0 ? "No matching documents. Add documents first or wait for indexing visibility." : $"Found {rows.Count} nearest matches. Scores are search ranking values, not confidence percentages.";
         });
+        chooseFolder.Click += async (_, _) => await PreviewFolderAsync();
+        importFolder.Click += async (_, _) => await ImportFolderAsync();
         cancel.Click += (_, _) => operation?.Cancel();
         title.TextChanged += (_, _) => InvalidatePreparedDocument();
         content.TextChanged += (_, _) => InvalidatePreparedDocument();
@@ -140,6 +155,97 @@ public sealed class MainForm : Form
         panel.Controls.Add(ResultView(browse, browseDetail));
         tab.Controls.Add(panel);
         return tab;
+    }
+
+    private TabPage ImportPage()
+    {
+        var tab = new TabPage("Import folder");
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(8) };
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        panel.Controls.Add(new Label
+        {
+            Text = "Preview recursively reads .txt/.md only. Binary/invalid text is rejected; large text is chunked. Preview limit: 32 MiB. Import incurs embedding charges. Concurrency does not raise Azure token/request limits.",
+            AutoSize = true,
+            MaximumSize = new Size(850, 0)
+        });
+        panel.Controls.Add(Flow(chooseFolder, importFolder,
+            new Label { Text = "Concurrent chunks (1-10):", AutoSize = true, Padding = new Padding(0, 7, 0, 0) }, importConcurrency));
+        panel.Controls.Add(importPreview);
+        tab.Controls.Add(panel);
+        return tab;
+    }
+
+    private async Task PreviewFolderAsync()
+    {
+        using var picker = new FolderBrowserDialog { Description = "Choose a folder of .txt or .md files (includes subfolders)", UseDescriptionForTitle = true };
+        if (picker.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        if (folderImport is not null && MessageBox.Show(this,
+            "Replace the current preview and discard its in-memory retry state? Uploaded chunks remain in Search. A new import creates new documents and can duplicate previous imports.",
+            "Replace folder preview", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+        {
+            return;
+        }
+
+        await RunAsync(async token =>
+        {
+            var plan = await FolderImport.ScanAsync(picker.SelectedPath, token);
+            token.ThrowIfCancellationRequested();
+            folderImport = new FolderImportSession(plan);
+            importPreview.Text = $"Folder: {plan.Folder}\r\nAccepted files: {plan.FileCount}; chunks: {plan.Chunks.Count}; skipped: {plan.Issues.Count}\r\n\r\n" +
+                string.Join("\r\n", plan.Chunks.Select(chunk => chunk.Title)) + "\r\n\r\nSkipped:\r\n" +
+                string.Join("\r\n", plan.Issues.Select(issue => $"{issue.Path}: {issue.Reason}"));
+            return "Local preview ready; nothing sent. Review files and skipped reasons, then initialize the index and explicitly Import folder. Preview is a text snapshot; later file edits are not included.";
+        }, longRunning: true);
+    }
+
+    private async Task ImportFolderAsync()
+    {
+        if (folderImport is not { IsComplete: false } session)
+        {
+            return;
+        }
+
+        var remaining = session.Plan.Chunks.Count - session.CompletedChunks;
+        var concurrency = decimal.ToInt32(importConcurrency.Value);
+        if (MessageBox.Show(this,
+            $"Upload {remaining} remaining chunks from {session.Plan.FileCount} accepted files, with up to {concurrency} chunks in flight? Each new chunk requires a metered Azure OpenAI embedding call. Concurrency does not raise Azure token/request limits; reduce it if throttled. Only import data you are permitted to send to these services.\n\nConfirmed chunks are not repeated on Resume. Cancellation cannot roll back submitted uploads. Closing the app or reloading settings discards resume state; a new import can create duplicates.",
+            "Confirm metered folder import", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
+        {
+            return;
+        }
+
+        await RunAsync(async token =>
+        {
+            var importOperation = operation;
+            var progress = new Progress<int>(count =>
+            {
+                if (!IsDisposed && operation == importOperation && !session.IsComplete)
+                {
+                    status.Text = $"Import: {count}/{session.Plan.Chunks.Count} chunks confirmed; up to {concurrency} in flight (including SDK retries). Cancel preserves progress for Resume.";
+                }
+            });
+            try
+            {
+                status.Text = $"Import: {session.CompletedChunks}/{session.Plan.Chunks.Count} chunks confirmed; up to {concurrency} in flight. Azure rate limits can cause SDK retry waits.";
+                await session.RunAsync(Current.PrepareAsync, Current.UploadAsync, progress, token, concurrency);
+            }
+            catch (OperationCanceledException) when (session.IsComplete)
+            {
+                return $"All {session.CompletedChunks} chunks were confirmed before cancellation finished. No retry is needed. Refresh Browse shortly for indexing visibility.";
+            }
+            finally
+            {
+                ResetBrowse();
+            }
+
+            return $"Import complete: {session.CompletedChunks} chunks confirmed from {session.Plan.FileCount} files; {session.Plan.Issues.Count} skipped entries. Refresh Browse shortly for indexing visibility.";
+        }, longRunning: true);
     }
 
     private TabPage SearchPage()
@@ -228,6 +334,8 @@ public sealed class MainForm : Form
             workspace = null;
             ready = false;
             pending = null;
+            folderImport = null;
+            importPreview.Clear();
             ResetBrowse();
             matches.DataSource = null;
             connection.Text = $"Settings: {settingsPath}";
@@ -245,6 +353,8 @@ public sealed class MainForm : Form
         operation?.Cancel();
         ready = false;
         pending = null;
+        folderImport = null;
+        importPreview.Clear();
         ResetBrowse();
         matches.DataSource = null;
         workspace = VectorWorkspace.Connect(options ?? throw new UserFacingException("Load settings first."));
@@ -286,14 +396,18 @@ public sealed class MainForm : Form
             $"Showing {result.Documents.Count} documents. Paging is not a snapshot; concurrent writes can shift pages.";
     });
 
-    private async Task RunAsync(Func<CancellationToken, Task<string>> action)
+    private async Task RunAsync(Func<CancellationToken, Task<string>> action, bool longRunning = false)
     {
         if (operation is not null)
         {
             return;
         }
 
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using var cancellation = new CancellationTokenSource();
+        if (!longRunning)
+        {
+            cancellation.CancelAfter(TimeSpan.FromMinutes(2));
+        }
         operation = cancellation;
         UpdateControls();
         status.ForeColor = SystemColors.ControlText;
@@ -328,6 +442,10 @@ public sealed class MainForm : Form
         Trace.TraceWarning("Vector operation failed: {0}", error.GetType().Name);
         status.ForeColor = SystemColors.HotTrack;
         status.Text = SafeErrors.Describe(error);
+        if (folderImport is { IsComplete: false } session)
+        {
+            status.Text += $" Import: {session.CompletedChunks}/{session.Plan.Chunks.Count} chunks confirmed. Resume retries pending uploads without repeating confirmed chunks; lower concurrency if throttled.";
+        }
     }
 
     private void UpdateControls()
@@ -338,6 +456,10 @@ public sealed class MainForm : Form
         initialize.Enabled = idle && workspace is not null;
         cancel.Enabled = !idle;
         upload.Enabled = refresh.Enabled = find.Enabled = idle && ready;
+        chooseFolder.Enabled = idle;
+        importConcurrency.Enabled = idle;
+        importFolder.Enabled = idle && ready && folderImport is { IsComplete: false } && folderImport.Plan.Chunks.Count > 0;
+        importFolder.Text = folderImport is { CompletedChunks: > 0 } ? "&Resume import" : "&Import / retry folder";
         title.ReadOnly = content.ReadOnly = query.ReadOnly = !idle;
         previous.Enabled = idle && ready && page > 0;
         next.Enabled = idle && ready && hasNext;

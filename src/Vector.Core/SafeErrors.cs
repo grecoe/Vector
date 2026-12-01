@@ -17,7 +17,7 @@ public static class SafeErrors
         RequestFailedException request => DescribeStatus(request.Status),
         ClientResultException response => DescribeStatus(response.Status),
         JsonException => "Local settings contain invalid JSON or an unsupported value. Compare with appsettings.example.json.",
-        IOException or UnauthorizedAccessException => "A local settings file could not be read. Check the path and file permissions.",
+        IOException or UnauthorizedAccessException => "A local file or folder could not be read. Check the path, permissions and whether files are in use; then retry.",
         HttpRequestException or TimeoutException => "The request could not be completed. Check your connection and service availability; then retry. An upload may already have committed.",
         OperationCanceledException => "Operation cancelled. If an upload had started, it may already have committed; retry the same prepared document or refresh Browse.",
         _ => "An unexpected error occurred. No success is confirmed. Check local configuration and service health before retrying."

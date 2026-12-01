@@ -147,7 +147,7 @@ public sealed class WorkspaceTests
         Assert.HasCount(1, wire.Requests);
     }
 
-    private sealed class Wire : HttpMessageHandler
+    internal sealed class Wire : HttpMessageHandler
     {
         public const string Schema = """
             {"name":"docs","fields":[

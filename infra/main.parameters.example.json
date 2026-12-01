@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": { "value": "eastus2" },
+    "searchServiceName": { "value": "your-globally-unique-vector-search" },
+    "openAIAccountName": { "value": "your-globally-unique-vector-openai" },
+    "userPrincipalId": { "value": "00000000-0000-0000-0000-000000000000" },
+    "embeddingDeploymentName": { "value": "text-embedding-3-small" },
+    "embeddingCapacity": { "value": 1 }
+  }
+}

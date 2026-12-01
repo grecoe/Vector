@@ -55,3 +55,11 @@ CodeCoverage/
 *.VisualState.xml
 TestResult.xml
 nunit-*.xml
+
+# Machine-specific Azure settings and generated infrastructure output
+**/appsettings.local.json
+infra/*.local.json
+infra/*.local.bicepparam
+infra/main.json
+.vs/
+*.user

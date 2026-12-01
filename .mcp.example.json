@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "ado": {
+      "type": "http",
+      "url": "https://mcp.dev.azure.com/"
+    },
+    "msft-learn": {
+      "type": "http",
+      "url": "https://learn.microsoft.com/api/mcp"
+    }
+  }
+}
